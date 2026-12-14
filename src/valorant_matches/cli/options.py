@@ -60,6 +60,8 @@ class RunOptions:
     watch: bool = False
     interval: int = 60
     interactive: bool = False
+    hide_scores: bool = False
+    notify: bool = False
 
     @property
     def zone(self) -> tzinfo | None:
@@ -126,4 +128,8 @@ def build_run_options(args: argparse.Namespace, profile: UserProfile) -> RunOpti
         watch=args.watch,
         interval=args.interval,
         interactive=args.interactive,
+        hide_scores=profile.hide_scores
+        if args.hide_scores is None
+        else args.hide_scores,
+        notify=profile.notifications if args.notify is None else args.notify,
     )

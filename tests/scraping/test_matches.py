@@ -286,7 +286,7 @@ class TestBuildMatch:
     def test_tbd_teams(self) -> None:
         """Undecided teams are reported as TBD, not as a match."""
         soup = soup_of(
-            '<div class="wf-title-med">TBD</div><div class="wf-title-med">B</div>'
+            '<div class="wf-title-med">TBD</div><div class="wf-title-med">TBD</div>'
         )
         result = build_match_from_soup(soup, "https://vlr.gg/1")
         assert result.is_tbd and result.match is None

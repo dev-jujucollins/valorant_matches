@@ -1,6 +1,7 @@
 # Tests for shared HTTP fetching, retries, and the circuit breaker.
 
 import asyncio
+import os
 import time
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
@@ -143,6 +144,87 @@ class TestAsyncRateLimiter:
 
 class TestHttpFetcher:
     """Tests for HttpFetcher.fetch."""
+
+    @pytest.mark.parametrize(
+        ("env", "url", "expected"),
+        [
+            ({}, "https://vlr.gg/", None),
+            ({"HTTP_PROXY": "http://proxy:80"}, "https://vlr.gg/", None),
+            ({"HTTP_PROXY": "http://proxy:80"}, "http://vlr.gg/", "http://proxy:80"),
+            ({"https_proxy": "http://proxy:81"}, "https://vlr.gg/", "http://proxy:81"),
+            (
+                {"HTTPS_PROXY": "http://proxy:82", "NO_PROXY": "www.vlr.gg"},
+                "https://vlr.gg/events/?tier=60",
+                None,
+            ),
+            ({}, "https://vlr.gg.example.org/test", None),
+            (
+                {"HTTPS_PROXY": "http://proxy:82", "NO_PROXY": "other.test"},
+                "https://vlr.gg/",
+                "http://proxy:82",
+            ),
+            (
+                {"HTTPS_PROXY": "http://proxy:82", "NO_PROXY": "vlr.gg"},
+                "https://www.vlr.gg/",
+                None,
+            ),
+        ],
+    )
+    async def test_proxy_routing(
+        self, env: dict[str, str], url: str, expected: str | None
+    ) -> None:
+        """Only an applicable proxy is sent to aiohttp."""
+        async with HttpFetcher() as fetcher:
+            assert fetcher._session is not None and not fetcher._session.trust_env
+            with (
+                patch.dict(os.environ, env, clear=True),
+                patch.object(
+                    fetcher._session, "get", return_value=response(200)
+                ) as get,
+            ):
+                assert await fetcher.fetch(url) is not None
+            target = url.replace("https://vlr.gg/", "https://www.vlr.gg/")
+            get.assert_called_once_with(target, proxy=expected)
+
+    @pytest.mark.parametrize(
+        "proxy", ["http://user:secret@proxy:bad", "socks5://proxy"]
+    )
+    async def test_invalid_proxy_is_not_bypassed(
+        self, proxy: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A misconfigured proxy never triggers a direct request."""
+        url = "https://vlr.gg/"
+        async with HttpFetcher() as fetcher:
+            with (
+                patch.dict(os.environ, {"HTTPS_PROXY": proxy}, clear=True),
+                patch.object(fetcher._session, "get") as get,
+            ):
+                assert await fetcher.fetch(url) is None
+            get.assert_not_called()
+            assert fetcher.errors[url].error_type == "proxy"
+            assert "secret" not in caplog.text + fetcher.errors[url].message
+
+    async def test_proxy_retries_without_exposing_credentials(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Retries retain the proxy, and diagnostics omit private proxy URLs."""
+        url = "https://vlr.gg/"
+        proxy = "http://user:secret@proxy:8080"
+        async with HttpFetcher(rate_limit_delay=0) as fetcher:
+            with (
+                patch.dict(os.environ, {"HTTPS_PROXY": proxy}, clear=True),
+                patch.object(
+                    fetcher._session, "get", side_effect=aiohttp.ClientError(proxy)
+                ) as get,
+                patch(
+                    "valorant_matches.scraping.http.asyncio.sleep",
+                    new_callable=AsyncMock,
+                ),
+            ):
+                assert await fetcher.fetch(url, retries=2) is None
+            assert get.call_count == 2
+            assert all(call.kwargs["proxy"] == proxy for call in get.call_args_list)
+            assert "secret" not in caplog.text + fetcher.errors[url].message
 
     async def test_exit_closes_session(self) -> None:
         """Leaving the context closes the session."""

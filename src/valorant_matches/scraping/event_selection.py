@@ -124,6 +124,8 @@ def select_events(
     elif region:
         events = _events_for(region, discovery, view_mode, force_refresh)
     elif favorites_only:
+        if force_refresh:
+            discovery.discover_events(force_refresh=True)
         events = [
             event
             for name in discovery.list_regions()

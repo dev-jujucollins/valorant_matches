@@ -2,7 +2,7 @@
 
 import logging
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from difflib import get_close_matches
 
 from rich.text import Text
@@ -25,6 +25,7 @@ from valorant_matches.cli.options import (
     ViewMode,
     pick,
 )
+from valorant_matches.notifications import remind
 from valorant_matches.output.formatter import Formatter
 from valorant_matches.scraping.discovery import DiscoveredEvent, EventDiscovery
 from valorant_matches.scraping.matches import Match
@@ -186,6 +187,10 @@ def _render_loaded(
     logger.info(f"Displaying {len(matches)} matches")
     formatter.blank()
 
+    if opts.notify:
+        remind(matches, opts.favorite_teams)
+    if opts.hide_scores:
+        matches = [replace(m, score=None) for m in matches]
     if matches:
         display_results(
             matches,

@@ -121,6 +121,8 @@ CONFIG_KEYS: dict[str, tuple[str, Callable[[str], Any]]] = {
         _parse_choice("group-by", GROUP_KEYS, allow_none=True),
     ),
     "cache": ("cache_enabled", _parse_bool),
+    "hide-scores": ("hide_scores", _parse_bool),
+    "notifications": ("notifications", _parse_bool),
 }
 FAVORITES_KEY = "favorite-teams"
 
@@ -232,6 +234,18 @@ def build_parser() -> argparse.ArgumentParser:
         "-o",
         help="Output file path for export, or - for stdout (default: matches.{format})",
     )
+    parser.add_argument(
+        "--hide-scores",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Hide scores in display, watch and exports",
+    )
+    parser.add_argument(
+        "--notify",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Desktop alerts for favorite teams within 15 minutes",
+    )
     parser.add_argument("--team", help="Filter matches by team name (case-insensitive)")
     parser.add_argument(
         "--favorites",
@@ -239,9 +253,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Show saved favorite teams across regions",
     )
     parser.add_argument("--event", help="Fetch a discovered event by numeric ID")
-    parser.add_argument(
-        "--season", type=int, help="VCT season to discover (default: current year)"
-    )
+    parser.add_argument("--season", type=int, help="Limit discovery to one VCT season")
     parser.add_argument(
         "--doctor",
         action="store_true",
@@ -519,7 +531,7 @@ def print_quickstart(formatter: Formatter) -> None:
         ("Interactive mode", CLI_COMMAND),
         ("Region results", f"{CLI_COMMAND} -r americas --results"),
         ("Upcoming only", f"{CLI_COMMAND} -r emea --upcoming"),
-        ("Team filter", f"{CLI_COMMAND} -r pacific --team fnatic"),
+        ("Team filter", f"{CLI_COMMAND} -r emea --team fnatic"),
         ("Troubleshoot", f"{CLI_COMMAND} --doctor"),
     ]
     formatter.blank()
@@ -599,12 +611,16 @@ def run_doctor(formatter: Formatter, discovery: EventDiscovery) -> int:
 
     events = discovery.discover_events(force_refresh=True)
     if events:
-        formatter.success(f"✓ Event discovery: found {len(events)} active events")
+        if discovery.is_stale:
+            failures += 1
+            formatter.warning("! Event discovery failed. Checking saved VCT events.")
+        else:
+            formatter.success(f"✓ VCT events found: {len(events)}")
         if not _run_parser_check(formatter, events):
             failures += 1
     else:
         failures += 1
-        formatter.warning("! Event discovery returned no live events")
+        formatter.warning("! Event discovery returned no VCT events")
         formatter.muted(
             "  The app will use saved events if available. "
             "You can still run with --region."
@@ -665,9 +681,11 @@ def _validate_options(opts: RunOptions, formatter: Formatter) -> int | None:
     if opts.favorites_only and not opts.favorite_teams:
         formatter.error("No favorite teams saved. Add one with config favorite add.")
         return 2
-    if (opts.watch or opts.today or opts.timezone) and not opts.has_target:
+    if (opts.watch or opts.timezone) and not (
+        opts.has_target or opts.today or opts.team
+    ):
         formatter.error(
-            "--watch, --today, and --timezone require --region "
+            "--watch and --timezone require a match selection "
             "or a saved default-region."
         )
         return 2
@@ -711,6 +729,10 @@ def run(args: argparse.Namespace, formatter: Formatter) -> int:
     formatter.rule(style="bright_magenta")
     formatter.blank()
 
+    if not opts.has_target and (opts.team or opts.today) and not opts.interactive:
+        from valorant_matches.cli.companion import run_query
+
+        return run_query("today" if opts.today else "team", opts, discovery, formatter)
     if not opts.has_target:
         return run_interactive_mode(formatter, discovery, opts)
     exit_code = run_cli_mode(opts, formatter, discovery)

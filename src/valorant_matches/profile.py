@@ -23,6 +23,8 @@ class UserProfile:
     default_sort: str | None = None  # "date", "team"
     default_group_by: str | None = None  # "date", "status"
     cache_enabled: bool = CACHE_ENABLED
+    hide_scores: bool = False
+    notifications: bool = False
 
     def add_favorite_team(self, team: str) -> None:
         """Add a team to favorites (case-preserved, deduped case-insensitively).

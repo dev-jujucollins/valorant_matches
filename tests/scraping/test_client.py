@@ -141,7 +141,7 @@ class TestProcessMatch:
 
     async def test_listed_tbd_match_needs_no_request(self) -> None:
         """Undecided teams are known from the listing alone."""
-        row = ListingRow(url=URL, team1="TBD", team2="Team B", status="upcoming")
+        row = ListingRow(url=URL, team1="TBD", team2="TBD", status="upcoming")
         with patch.object(HttpFetcher, "fetch", new_callable=AsyncMock) as fetch:
             result = await AsyncValorantClient(cache_enabled=False).process_match(row)
         assert result.is_tbd

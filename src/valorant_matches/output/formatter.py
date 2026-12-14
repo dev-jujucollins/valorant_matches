@@ -162,7 +162,9 @@ class Formatter:
         Returns:
             Styled single-line text.
         """
-        date, _ = match.local_date_time(zone)
+        date, clock = match.local_date_time(zone)
+        if match.status == "upcoming" and match.starts_at:
+            date = f"{date} {clock}"
         team1, team2 = self._team_label(match.team1), self._team_label(match.team2)
         score = match.score or "–"
         if match.status == "live":

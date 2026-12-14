@@ -136,7 +136,7 @@ def test_uses_options_for_display_and_cache(capsys) -> None:
         console=ANY,
     )
     output = capsys.readouterr().out
-    assert "January 01, 2026 | ★ Sentinels vs Cloud9" in output
+    assert "January 01, 2026 05:00 PM PST | ★ Sentinels vs Cloud9" in output
 
 
 def test_team_filter_with_suggestions(capsys) -> None:

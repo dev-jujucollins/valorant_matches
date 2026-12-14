@@ -4,14 +4,16 @@ import logging
 import time
 from collections import defaultdict, deque
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, tzinfo
 
 from rich.text import Text
 
 from valorant_matches.cli.options import ExportFormat, GroupKey, RunOptions, SortKey
+from valorant_matches.notifications import remind
 from valorant_matches.output.exporters import export_matches, is_stdout
 from valorant_matches.output.formatter import Formatter
+from valorant_matches.scraping.client import TeamFilter
 from valorant_matches.scraping.discovery import DiscoveredEvent, EventDiscovery
 from valorant_matches.scraping.event_selection import select_events
 from valorant_matches.scraping.matches import FetchError, Match
@@ -123,6 +125,7 @@ def fetch_matches(
     view_mode: str,
     cache_enabled: bool,
     stats: MatchStats,
+    team_filter: TeamFilter | None = None,
     quiet: bool = False,
 ) -> list[Match]:
     """Fetch every event's matches, reporting progress and event failures.
@@ -133,6 +136,7 @@ def fetch_matches(
         view_mode: "all", "results", or "upcoming".
         cache_enabled: Read and write the match cache.
         stats: Counts updated in place.
+        team_filter: Limit match page requests to these teams.
         quiet: Skip the per-event heading and progress bar.
 
     Returns:
@@ -151,6 +155,7 @@ def fetch_matches(
             cache_enabled=cache_enabled,
             show_progress=not quiet,
             console=formatter.console,
+            **({"team_filter": team_filter} if team_filter else {}),
         )
         stats.add_fetch(result)
         if result.error:
@@ -566,6 +571,9 @@ def _run_cli_once(
         view_mode=opts.view_mode,
         cache_enabled=opts.cache_enabled,
         stats=stats,
+        team_filter=TeamFilter(
+            opts.team, tuple(opts.favorite_teams) if opts.favorites_only else ()
+        ),
         quiet=quiet,
     )
     if not stats.total and not opts.export and not stats.failed:
@@ -594,6 +602,10 @@ def _run_cli_once(
         favorites_only=opts.favorites_only,
         sort_by=sort_by,
     )
+    if opts.notify:
+        remind(matches, opts.favorite_teams)
+    if opts.hide_scores:
+        matches = [replace(m, score=None) for m in matches]
     if watch_state is not None:
         watch_state.report(matches, formatter)
     logger.info(f"Displaying {len(matches)} matches")
