@@ -18,7 +18,7 @@ MEMORY_CACHE_SIZE = 100
 
 # Bump when the cached Match payload shape changes; mismatched entries are
 # discarded instead of failing to rebuild a Match.
-CACHE_SCHEMA_VERSION = 5
+CACHE_SCHEMA_VERSION = 6
 
 
 class MatchCache:
@@ -209,6 +209,13 @@ class MatchCache:
             return 0
 
         disk_count = 0
+        history = self.cache_dir / "history.sqlite3"
+        if history.exists():
+            try:
+                history.unlink()
+                disk_count += 1
+            except OSError as error:
+                logger.warning("Failed to clear %s: %s", history, error)
         for cache_file in self.cache_dir.glob("*.json"):
             try:
                 cache_file.unlink()

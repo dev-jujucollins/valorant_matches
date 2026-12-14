@@ -79,17 +79,31 @@ jobs:
           fi
           uv pip install --python "$smoke_python" dist/*.whl
           cd "$RUNNER_TEMP"
+          "$smoke_bin/vct" --help
           "$smoke_bin/valorant-matches" --help
           "$smoke_bin/valorant-matches" --quickstart
           "$smoke_python" -m valorant_matches.cli.app --help
 
+  menu:
+    name: macOS menu bar
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b
+        with:
+          version: "0.11.29"
+          python-version: "3.13"
+      - run: bash macos/build.sh
+      - run: uv run --locked pytest tests/cli/test_companion.py::test_native_feed_bridge
+
   quality:
     name: Quality checks
-    needs: tests
+    needs: [tests, menu]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
       - name: Require every matrix job to pass
         env:
           TEST_RESULT: ${{ needs.tests.result }}
-        run: test "$TEST_RESULT" = "success"
+          MENU_RESULT: ${{ needs.menu.result }}
+        run: test "$TEST_RESULT" = "success" && test "$MENU_RESULT" = "success"

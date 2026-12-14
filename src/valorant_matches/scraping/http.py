@@ -7,6 +7,8 @@ import time
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from types import TracebackType
+from urllib.parse import urlsplit
+from urllib.request import getproxies_environment, proxy_bypass
 
 import aiohttp
 from bs4 import BeautifulSoup
@@ -32,6 +34,24 @@ CIRCUIT_BREAKER_RESET_TIME = 60  # Seconds before attempting to reset
 
 class CircuitBreakerOpen(Exception):
     """Raised when the circuit breaker is open and requests are blocked."""
+
+
+def _proxy_for_url(url: str) -> str | None:
+    """Honor proxy variables without enabling aiohttp's automatic .netrc auth."""
+    target = urlsplit(url)
+    proxy = getproxies_environment().get(target.scheme)
+    if not proxy or proxy_bypass(target.netloc):
+        return None
+
+    # Reject invalid settings before aiohttp can put credentials in an error.
+    address = urlsplit(proxy)
+    if (
+        address.scheme not in {"http", "https"}
+        or not address.hostname
+        or address.port == 0
+    ):
+        raise ValueError("Invalid proxy URL")
+    return proxy
 
 
 def calculate_backoff(attempt: int) -> float:
@@ -194,6 +214,21 @@ class HttpFetcher:
             raise RuntimeError("Fetcher not initialized. Use async with context.")
 
         self.errors.pop(url, None)
+        # Keep stable public URLs and cache keys, but avoid VLR's permanent
+        # redirect on every page. Resolve NO_PROXY for the actual destination.
+        request_url = (
+            "https://www.vlr.gg/" + url.removeprefix("https://vlr.gg/")
+            if url.startswith("https://vlr.gg/")
+            else url
+        )
+        try:
+            proxy = _proxy_for_url(request_url)
+        except ValueError:
+            message = "Invalid proxy configuration. Check HTTPS_PROXY and HTTP_PROXY."
+            logger.error("%s Request to %s cancelled.", message, url)
+            self._fail(url, "proxy", message)
+            return None
+
         for attempt in range(retries):
             last_attempt = attempt == retries - 1
             try:
@@ -201,7 +236,7 @@ class HttpFetcher:
                 await self.rate_limiter.acquire()
                 # Recheck: another request may have tripped it while queued.
                 self.breaker.check()
-                async with self._session.get(url) as response:
+                async with self._session.get(request_url, proxy=proxy) as response:
                     if response.status >= 400:
                         if is_retryable_status(response.status) and not last_attempt:
                             logger.warning(
@@ -240,13 +275,17 @@ class HttpFetcher:
                 return None
 
             except aiohttp.ClientError as e:
+                # A proxy exception can contain its full URL, including userinfo.
+                reason = (
+                    f"Proxied request failed ({type(e).__name__})" if proxy else str(e)
+                )
                 if not last_attempt:
-                    logger.warning(f"Client error (attempt {attempt + 1}): {e}")
+                    logger.warning(f"Client error (attempt {attempt + 1}): {reason}")
                     await asyncio.sleep(calculate_backoff(attempt))
                     continue
-                logger.error(f"Failed after {retries} attempts: {e}")
+                logger.error(f"Failed after {retries} attempts: {reason}")
                 self.breaker.record_failure()
-                self._fail(url, "network", str(e))
+                self._fail(url, "network", reason)
                 return None
 
         return None

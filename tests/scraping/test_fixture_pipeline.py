@@ -33,7 +33,7 @@ def response_for(name: str, status: int = 200) -> Mock:
     return Mock(__aenter__=AsyncMock(return_value=response), __aexit__=AsyncMock())
 
 
-def fixture_get(url: str) -> Mock:
+def fixture_get(url: str, *, proxy: str | None = None) -> Mock:
     """Resolve synthetic URLs into saved fixtures."""
     name = url.rsplit("-", 1)[-1] if "/event/" not in url else "event"
     return response_for(name)

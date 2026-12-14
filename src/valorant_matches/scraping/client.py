@@ -4,11 +4,12 @@ import asyncio
 import logging
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from types import TracebackType
 
 from valorant_matches.cache import MatchCache
 from valorant_matches.config import CACHE_ENABLED
+from valorant_matches.scraping.details import is_video_url, match_links, stream_links
 from valorant_matches.scraping.http import HttpFetcher
 from valorant_matches.scraping.matches import (
     FetchError,
@@ -28,6 +29,40 @@ logger = logging.getLogger("valorant_matches")
 VIEW_MODE_STATUS = {"all": None, "results": "completed", "upcoming": "upcoming"}
 
 
+@dataclass(frozen=True)
+class TeamFilter:
+    """Keep both CLI and schedule filtering consistent before loading pages."""
+
+    team: str | None = None
+    favorites: tuple[str, ...] = ()
+    opponent: str | None = None
+
+    def accepts(self, item: ListingRow | Match) -> bool:
+        """Unknown rows must be checked against the full match page."""
+        if not item.team1 or not item.team2:
+            return True
+        a, b = item.team1.casefold(), item.team2.casefold()
+        if self.favorites and not any(t.casefold() in (a, b) for t in self.favorites):
+            return False
+        team = (self.team or "").casefold()
+        rival = (self.opponent or "").casefold()
+        return (team in a and rival in b) or (team in b and rival in a)
+
+
+def _refresh(match: Match, row: ListingRow) -> Match:
+    """Apply the same live listing data on first and subsequent loads."""
+    if not row.status or not row.team1 or not row.team2:
+        return match
+    return replace(
+        match,
+        team1=row.team1,
+        team2=row.team2,
+        status=row.status,
+        score=row.score or (match.score if row.status == match.status else None),
+        countdown=row.countdown,
+    )
+
+
 class AsyncValorantClient:
     """Fetch event and match pages, reading and writing the match cache.
 
@@ -43,6 +78,12 @@ class AsyncValorantClient:
             enabled=CACHE_ENABLED if cache_enabled is None else cache_enabled
         )
         self.http = http or HttpFetcher()
+        self.streams: dict[str, tuple[str, ...]] = {}
+
+    async def fetch_streams(self, url: str) -> tuple[str, ...]:
+        """Read current stream destinations without changing cached timestamps."""
+        page = await self.http.fetch(url)
+        return stream_links(page) if page else ()
 
     async def __aenter__(self) -> "AsyncValorantClient":
         """Open the underlying HTTP session."""
@@ -65,7 +106,7 @@ class AsyncValorantClient:
 
         Args:
             event_url: Event matches page URL.
-            event_slug: Slug that match links must contain; derived when omitted.
+            event_slug: Slug to identify fallback links, derived when omitted.
 
         Returns:
             Listing rows in page order, or an empty list when the page failed.
@@ -111,7 +152,14 @@ class AsyncValorantClient:
         if schedule != row.schedule:
             logger.debug(f"Listed schedule changed for {row.url}; refetching")
             return None
-        return replace(cached, status=status, score=row.score, countdown=row.countdown)
+        # Live links are refreshed separately. A pre-match channel must not
+        # be carried over to a finished series as a replay.
+        links = entry.get("streams")
+        if status == cached.status and status != "live" and isinstance(links, list):
+            self.streams[row.url] = tuple(
+                url for url in links if isinstance(url, str) and is_video_url(url)
+            )
+        return _refresh(cached, row)
 
     async def process_match(self, target: ListingRow | str) -> ProcessMatchResult:
         """Load one match from the listing and cache, or from its page.
@@ -145,12 +193,16 @@ class AsyncValorantClient:
             if match is None:
                 return result
 
+            match = _refresh(match, row)
+            self.streams[row.url] = match_links(soup, match)
+            result.match = match
             # With a listing row, later runs can refresh status and score, so
             # any match is safe to cache. Without one, only finished matches are.
             if row.has_details or match.status == "completed":
-                self.cache.set(
-                    row.url, {"match": match.to_dict(), "schedule": row.schedule}
-                )
+                entry = {"match": match.to_dict(), "schedule": row.schedule}
+                if self.streams[row.url] and match.status != "live":
+                    entry["streams"] = list(self.streams[row.url])
+                self.cache.set(row.url, entry)
             else:
                 self.cache.invalidate(row.url)
             return result
@@ -170,6 +222,7 @@ async def process_matches_async(
     targets: Sequence[ListingRow | str],
     view_mode: str = "all",
     progress_callback: Callable[[], None] | None = None,
+    team_filter: TeamFilter | None = None,
 ) -> ProcessedMatches:
     """Process matches concurrently and keep the event page's order.
 
@@ -178,6 +231,7 @@ async def process_matches_async(
         targets: Listing rows, or bare match URLs when no rows are known.
         view_mode: "all", "results", or "upcoming"; other statuses are skipped.
         progress_callback: Called once per finished match.
+        team_filter: Only load relevant teams when the listing is readable.
 
     Returns:
         Matches plus TBD, cache, skip, and failure counts.
@@ -188,11 +242,13 @@ async def process_matches_async(
     async def process_single(target: ListingRow | str) -> ProcessMatchResult:
         listed = None if isinstance(target, str) else target
         if (
-            wanted_status
-            and listed is not None
+            listed is not None
             and listed.has_details
             and not listed.is_tbd
-            and listed.status != wanted_status
+            and (
+                (wanted_status and listed.status != wanted_status)
+                or (team_filter and not team_filter.accepts(listed))
+            )
         ):
             # The listing already says this match is not wanted: no request.
             result = ProcessMatchResult(skipped=True)
@@ -221,7 +277,9 @@ async def process_matches_async(
         elif item.is_tbd:
             processed.tbd_count += 1
         elif item.match:
-            if wanted_status and item.match.status != wanted_status:
+            if (wanted_status and item.match.status != wanted_status) or (
+                team_filter and not team_filter.accepts(item.match)
+            ):
                 processed.skipped_count += 1
             else:
                 processed.results.append(item.match)

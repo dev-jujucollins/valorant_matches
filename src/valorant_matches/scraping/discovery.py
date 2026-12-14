@@ -7,7 +7,7 @@ import re
 import tempfile
 import time
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from bs4 import BeautifulSoup
@@ -75,18 +75,58 @@ class DiscoveredEvent:
     dates: str
     region: str
 
+    def date_bound(self, today: date) -> date | None:
+        """Estimate upcoming starts or completed ends from VLR's yearless dates.
+
+        A December qualifier can belong to the next season. Use status and a
+        two-day timezone margin instead of reading the year from its name.
+        """
+        if self.status not in {"upcoming", "completed"}:
+            return None
+        parts = re.fullmatch(
+            r"([A-Za-z]{3}) (\d{1,2})(?:\s*[-–—]\s*(?:([A-Za-z]{3}) )?(\d{1,2}))?",
+            self.dates,
+        )
+        if not parts:
+            return None
+        month, day, end_month, end_day = parts.groups()
+        completed = self.status == "completed"
+        if completed:
+            month, day = end_month or month, end_day or day
+        anchor = today + timedelta(days=2 if completed else -2)
+        try:
+            bound = datetime.strptime(f"{month} {day} {anchor.year}", "%b %d %Y").date()
+            if completed and bound > anchor:
+                return bound.replace(year=anchor.year - 1)
+            if not completed and bound < anchor:
+                return bound.replace(year=anchor.year + 1)
+            return bound
+        except ValueError:
+            return None
+
 
 class EventDiscovery:
     """Discovers VCT events from vlr.gg."""
 
     def __init__(self, season: int | None = None, snapshot_dir: Path = APP_DIR) -> None:
         self.season = season or datetime.now().year
-        self.snapshot_path = snapshot_dir / f"events-{self.season}.json"
+        self.rolling = season is None
+        suffix = "-rolling" if self.rolling else ""
+        self.snapshot_path = snapshot_dir / f"events-{self.season}{suffix}.json"
         self.is_stale = False
         self.last_updated: float | None = None
         # In-process copy of the last successful discovery and when it ran.
         self._events: list[DiscoveredEvent] | None = None
         self._events_fetched_at = 0.0
+
+    def _in_season(self, name: str) -> bool:
+        """Keep an explicit season exact and cover Kickoff across New Year."""
+        years = {self.season}
+        if self.rolling:
+            years.add(self.season + 1)
+            if datetime.now().month == 1:
+                years.add(self.season - 1)
+        return any(re.search(rf"\b{year}\b", name) for year in years)
 
     def _load_snapshot(self) -> list[DiscoveredEvent]:
         """Load last successful discovery for this season."""
@@ -114,7 +154,7 @@ class EventDiscovery:
                 and isinstance(event.status, str)
                 and isinstance(event.dates, str)
                 and isinstance(event.region, str)
-                and re.search(rf"\b{self.season}\b", event.name)
+                and self._in_season(event.name)
                 for event in events
             ):
                 return []
@@ -157,7 +197,8 @@ class EventDiscovery:
         """Return the in-process event list while it is younger than the TTL."""
         if self._events is None:
             return None
-        if time.monotonic() - self._events_fetched_at > EVENT_CACHE_TTL:
+        ttl = SNAPSHOT_FRESH_SECONDS if self.rolling else EVENT_CACHE_TTL
+        if time.monotonic() - self._events_fetched_at > ttl:
             return None
         return self._events
 
@@ -177,7 +218,7 @@ class EventDiscovery:
 
     def can_reach_vlr(self) -> bool:
         """Check if vlr.gg is reachable using normal discovery request settings."""
-        return self._fetch(BASE_URL) is not None
+        return self._fetch(f"{BASE_URL}/") is not None
 
     def _slug_to_name(self, slug: str) -> str | None:
         """Convert event slug to human-readable name."""
@@ -211,7 +252,7 @@ class EventDiscovery:
     def _parse_region(self, event_name: str) -> str:
         """Extract region from event name."""
         name_lower = event_name.lower()
-        if "americas" in name_lower:
+        if re.search(r"\bamericas?\b", name_lower):
             return "americas"
         elif "emea" in name_lower:
             return "emea"
@@ -236,6 +277,8 @@ class EventDiscovery:
 
     def discover_events(self, force_refresh: bool = False) -> list[DiscoveredEvent]:
         """Discover current VCT events from vlr.gg."""
+        if self.rolling and self.season != datetime.now().year:
+            self.__init__(snapshot_dir=self.snapshot_path.parent)
         cached = None if force_refresh else self._fresh_events()
         if cached is not None:
             logger.debug("Using cached event list")
@@ -304,8 +347,11 @@ class EventDiscovery:
                 continue
             seen_ids.add(event_id)
 
-            # Get event name - try to extract clean name from slug first
-            name = self._slug_to_name(slug)
+            # Slugs discard acronyms and accents (e.g. EMEA and Türkiye).
+            title = link.select_one(".event-item-title")
+            name = title.get_text(" ", strip=True) if title else ""
+            if not name or not self._is_vct_international(name):
+                name = self._slug_to_name(slug)
             if not name:
                 # Fallback to parsing link text
                 raw_name = link.get_text(strip=True)
@@ -319,7 +365,7 @@ class EventDiscovery:
             # Filter for VCT events only (not Challengers, Game Changers, etc.)
             if not self._is_vct_international(name):
                 continue
-            if not re.search(rf"\b{self.season}\b", name):
+            if not self._in_season(name):
                 continue
 
             # Determine status from link text content
@@ -334,9 +380,13 @@ class EventDiscovery:
 
             # Extract dates if available
             dates = ""
-            date_elem = link.find(class_=re.compile(r"date"))
+            date_elem = link.select_one(
+                ".event-item-desc-item.mod-dates, .mod-dates"
+            ) or link.find(class_=re.compile(r"date"))
             if date_elem:
-                dates = date_elem.get_text(strip=True)
+                dates = (
+                    date_elem.get_text(" ", strip=True).removesuffix("Dates").strip()
+                )
 
             event = DiscoveredEvent(
                 name=name,

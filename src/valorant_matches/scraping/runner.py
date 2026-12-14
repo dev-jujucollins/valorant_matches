@@ -7,7 +7,11 @@ from dataclasses import dataclass, field
 from rich.console import Console
 from rich.progress import Progress
 
-from valorant_matches.scraping.client import AsyncValorantClient, process_matches_async
+from valorant_matches.scraping.client import (
+    AsyncValorantClient,
+    TeamFilter,
+    process_matches_async,
+)
 from valorant_matches.scraping.http import HttpFetcher
 from valorant_matches.scraping.matches import (
     FetchError,
@@ -42,6 +46,7 @@ async def _fetch_event_data(
     cache_enabled: bool,
     show_progress: bool,
     console: Console | None = None,
+    team_filter: TeamFilter | None = None,
 ) -> EventFetchResult:
     async with AsyncValorantClient(cache_enabled=cache_enabled) as client:
         rows = await client.fetch_event_listing(event_url, event_slug)
@@ -60,10 +65,13 @@ async def _fetch_event_data(
                     client,
                     rows,
                     view_mode,
+                    team_filter=team_filter,
                     progress_callback=lambda: progress.update(task, advance=1),
                 )
         else:
-            processed = await process_matches_async(client, rows, view_mode)
+            processed = await process_matches_async(
+                client, rows, view_mode, team_filter=team_filter
+            )
 
         return EventFetchResult(total_links=len(rows), processed=processed)
 
@@ -75,15 +83,17 @@ def fetch_event_data(
     cache_enabled: bool = True,
     show_progress: bool = True,
     console: Console | None = None,
+    team_filter: TeamFilter | None = None,
 ) -> EventFetchResult:
     """Fetch an event's match listing and process it in one async session.
 
     Args:
         event_url: Event matches page URL.
-        event_slug: Slug that match links must contain; derived when omitted.
+        event_slug: Slug to identify fallback links, derived when omitted.
         view_mode: "all", "results", or "upcoming".
         cache_enabled: Read and write the match cache.
         show_progress: Show a Rich progress bar while matches load.
+        team_filter: Optional early filtering on readable listing rows.
         console: Console for the progress bar; Rich's default when omitted.
 
     Returns:
@@ -91,7 +101,13 @@ def fetch_event_data(
     """
     return asyncio.run(
         _fetch_event_data(
-            event_url, event_slug, view_mode, cache_enabled, show_progress, console
+            event_url,
+            event_slug,
+            view_mode,
+            cache_enabled,
+            show_progress,
+            console,
+            team_filter,
         )
     )
 
@@ -168,7 +184,7 @@ def check_event_parsing(event_url: str, event_slug: str | None = None) -> Parser
 
     Args:
         event_url: Event matches page URL.
-        event_slug: Slug that match links must contain; derived when omitted.
+        event_slug: Slug to identify fallback links, derived when omitted.
 
     Returns:
         Counts plus any problems found. Never reads or writes the cache.

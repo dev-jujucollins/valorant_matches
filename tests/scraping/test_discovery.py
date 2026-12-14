@@ -236,7 +236,7 @@ class TestEventDiscovery:
         mock_request.return_value = BeautifulSoup("<html></html>", "html.parser")
 
         assert discovery.can_reach_vlr() is True
-        mock_request.assert_called_once()
+        mock_request.assert_called_once_with("https://vlr.gg/")
 
     @patch.object(EventDiscovery, "_fetch")
     def test_discover_events_uses_cache(self, mock_request, discovery):

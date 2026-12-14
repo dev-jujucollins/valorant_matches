@@ -184,6 +184,7 @@ class ListingRow:
     score: str | None = None
     countdown: str | None = None
     schedule: str = ""
+    stage: str = ""
 
     @property
     def has_details(self) -> bool:
@@ -192,8 +193,8 @@ class ListingRow:
 
     @property
     def is_tbd(self) -> bool:
-        """Whether a team is still undecided."""
-        return "TBD" in (self.team1, self.team2)
+        """Whether neither team is known. One named team is a real fixture."""
+        return self.team1 == self.team2 == "TBD"
 
 
 @dataclass
@@ -388,7 +389,7 @@ def build_match_from_soup(soup: BeautifulSoup, match_url: str) -> ProcessMatchRe
         The match, a TBD marker when teams are undecided, or a parse error.
     """
     teams = extract_teams(soup)
-    if "TBD" in teams:
+    if teams == ["TBD", "TBD"]:
         return ProcessMatchResult(is_tbd=True)
     if teams == UNKNOWN_TEAMS:
         return ProcessMatchResult(
@@ -456,16 +457,20 @@ def _clean(text: str) -> str:
 
 
 def _listing_status(link: Tag) -> MatchStatus | None:
-    """Read a listing row's status from its badge class, then its label."""
+    """Read the badge, including VLR's tentative-time placeholder."""
     badge = link.select_one(".ml")
     if badge is None:
         return None
+    label = badge.select_one(".ml-status")
+    text = _clean(label.get_text()).lower() if label else ""
+    # Tentative matches reuse the completed badge's styling even though the
+    # score cells are explicitly marked as upcoming.
+    if text == "tbd" and link.select_one(".match-item-vs-team-score.mod-upcoming"):
+        return "upcoming"
     classes = badge.get("class") or []
     for class_name, status in LISTING_STATUS_CLASSES.items():
         if class_name in classes:
             return status
-    label = badge.select_one(".ml-status")
-    text = _clean(label.get_text()).lower() if label else ""
     return next((status for status in MATCH_STATUSES if status == text), None)
 
 
@@ -485,6 +490,21 @@ def _listing_schedule(link: Tag) -> str:
     )
     clock = link.select_one(".match-item-time")
     return f"{date} | {_clean(clock.get_text()) if clock else ''}"
+
+
+def _listing_stage(link: Tag) -> str:
+    """Show the tournament stage before its round, without redundant labels."""
+    stage = link.select_one(".match-item-event")
+    if not stage:
+        return ""
+    series = stage.select_one(".match-item-event-series")
+    if not series:
+        return _clean(stage.get_text(" "))
+    name = _clean(" ".join(stage.find_all(string=True, recursive=False)))
+    round_name = _clean(series.get_text(" "))
+    if not name or name == "TBD" or round_name.endswith(name):
+        return round_name
+    return f"{name} · {round_name}" if round_name else name
 
 
 def _listing_row(link: Tag, url: str) -> ListingRow:
@@ -516,6 +536,7 @@ def _listing_row(link: Tag, url: str) -> ListingRow:
         score=f"{scores[0]} : {scores[1]}" if has_score else None,
         countdown=countdown or None,
         schedule=_listing_schedule(link),
+        stage=_listing_stage(link),
     )
 
 
@@ -527,7 +548,7 @@ def parse_event_listing(
 
     Args:
         soup: Parsed event matches page.
-        slug_pattern: Optional pattern a link must contain to belong to the event.
+        slug_pattern: Filter links outside the main event listing by event slug.
 
     Returns:
         One row per unique match link. Links whose markup is not a readable
@@ -539,7 +560,17 @@ def parse_event_listing(
         if not isinstance(href, str) or not MATCH_URL_PATTERN.match(href):
             continue
         if slug_pattern and not slug_pattern.search(href.lower()):
-            continue
+            # VLR truncates long slugs and sometimes renames tournaments after
+            # posting matches. Trust actual fixture cards in the schedule column
+            # but keep the slug check for bare links and sidebar matches.
+            card = link.find_parent("div", class_="wf-card")
+            if (
+                "match-item" not in (link.get("class") or [])
+                or not card
+                or not card.parent
+                or not {"col", "mod-1"}.issubset(card.parent.get("class") or [])
+            ):
+                continue
         url = urljoin(BASE_URL, href)
         if url not in rows:
             rows[url] = _listing_row(link, url)
@@ -554,7 +585,7 @@ def find_event_match_urls(
 
     Args:
         soup: Parsed event matches page.
-        slug_pattern: Optional pattern a link must contain to belong to the event.
+        slug_pattern: Filter links outside the main event listing by event slug.
 
     Returns:
         Unique absolute match URLs.

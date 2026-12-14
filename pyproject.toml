@@ -1,6 +1,6 @@
 [project]
 name = "valorant-matches"
-version = "0.1.0"
+version = "2.0.0"
 description = "A Python application that fetches and displays match results from the Valorant Champions Tour (VCT) events"
 readme = "README.md"
 requires-python = ">=3.13"
@@ -9,11 +9,14 @@ dependencies = [
     "beautifulsoup4>=4.12.0",
     "lxml>=5.1.0",
     "rich>=13.7.0",
+    "textual>=8.2.8",
+    "typing-extensions>=4.15",
     "tzdata>=2026.3 ; sys_platform == 'win32'",
 ]
 
 [project.scripts]
 valorant-matches = "valorant_matches.cli.app:main"
+vct = "valorant_matches.cli.companion:main"
 
 [build-system]
 requires = ["hatchling"]

@@ -200,7 +200,7 @@ class TestDoctor:
 
     def test_all_checks_pass(self, capsys) -> None:
         """Doctor reuses discovery for connectivity and reports success."""
-        discovery = Mock()
+        discovery = Mock(is_stale=False)
         discovery.can_reach_vlr.return_value = True
         event = Mock(url="https://vlr.gg/e", slug="e")
         discovery.discover_events.return_value = [event]
@@ -210,12 +210,23 @@ class TestDoctor:
         discovery.can_reach_vlr.assert_called_once_with()
         check.assert_called_once_with("https://vlr.gg/e", "e")
         output = capsys.readouterr().out
+        assert "VCT events found: 1" in output
         assert "read 3/3 listing rows and a match page" in output
         assert "Diagnostics passed" in output
 
+    def test_stale_snapshot_is_not_live_discovery(self, capsys) -> None:
+        """A successful parser check cannot mask failed event discovery."""
+        discovery = Mock(is_stale=True)
+        discovery.discover_events.return_value = [
+            Mock(url="https://vlr.gg/old", slug="old", status="completed")
+        ]
+        with patch(PARSER_CHECK, return_value=ParserCheck(rows=3, detailed=3)):
+            assert run_doctor(Formatter(), discovery) == 1
+        assert "saved VCT events" in capsys.readouterr().out
+
     def test_parser_problems_fail_the_run(self, capsys) -> None:
         """Unreadable live markup is a failure with the affected URLs."""
-        discovery = Mock()
+        discovery = Mock(is_stale=False)
         discovery.can_reach_vlr.return_value = True
         discovery.discover_events.return_value = [
             Mock(url="https://vlr.gg/old", slug="old", status="completed"),
@@ -304,8 +315,11 @@ class TestRun:
         assert "No favorite teams saved" in capsys.readouterr().out
 
     def test_watch_needs_target(self, capsys) -> None:
-        """--watch, --today, and --timezone need a region or saved default."""
-        assert self._run("--today")[0] == 2
+        """--watch alone still requires a selection."""
+        assert self._run("--watch")[0] == 2
+        with patch("valorant_matches.cli.companion.run_query", return_value=0) as query:
+            assert self._run("--today")[0] == 0
+            assert query.call_args.args[0] == "today"
 
     def test_no_target_opens_interactive(self) -> None:
         """Without a target the menu opens with resolved options."""
